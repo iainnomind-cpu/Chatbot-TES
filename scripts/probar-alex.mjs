@@ -64,16 +64,16 @@ function contextoCrm(perfil, flujoDiagnostico, beca) {
 
 const esValido = (v) => v && !['...', 'desconocido', 'n/a', 'null', 'usuario'].includes(String(v).toLowerCase())
 
-async function turno(historial, perfil, flujoDiagnostico, beca) {
+async function turno(historial, perfil, flujoDiagnostico, beca, tabla = TABLA, cursos = CURSOS) {
   const mensajes = [{ role: 'system', content: contextoCrm(perfil, flujoDiagnostico, beca) }, ...historial]
-  const bruto = await consultarAlex(mensajes, 'Prospecto', 'WhatsApp', TABLA, null, flujoDiagnostico)
+  const bruto = await consultarAlex(mensajes, 'Prospecto', 'WhatsApp', tabla, null, flujoDiagnostico)
   const final = { ...bruto, respuesta: (bruto.respuesta || '').replace(/\\n/g, '\n').trim(), guardias: [] }
 
   // Mismas guardias que el webhook
   const edades = [bruto.datos?.edad, perfil.edad]
-  const revisada = quitarOfertasFueraDeEdad(final.respuesta, bruto.opciones, CURSOS, edades)
+  const revisada = quitarOfertasFueraDeEdad(final.respuesta, bruto.opciones, cursos, edades)
   if (revisada.quitadas.length) { final.respuesta = revisada.texto; final.opciones = revisada.opciones; final.guardias.push(`oferta quitada: ${revisada.quitadas.join(', ')}`) }
-  const cifras = bruto.intencion === 'TRANSFER_HUMANO' ? [] : cifrasNoAutorizadas(final.respuesta, TABLA + construirContextoBeca(beca))
+  const cifras = bruto.intencion === 'TRANSFER_HUMANO' ? [] : cifrasNoAutorizadas(final.respuesta, tabla + construirContextoBeca(beca))
   if (cifras.length) { final.respuesta = MENSAJE_SIN_DATO; final.intencion = 'TRANSFER_HUMANO'; final.opciones = null; final.guardias.push(`cifra retenida: $${cifras.join(', $')}`) }
 
   // Memoria del CRM como la actualiza el webhook
@@ -175,6 +175,34 @@ const ESCENARIOS = [
     ],
   },
   {
+    // Promos de feria cargadas como curso especial desde la pestaña Cursos
+    nombre: 'Promo de feria: se dispara por su nombre y manda su imagen',
+    cursosExtra: [
+      {
+        nombre: 'PROMO FERIA 2026 — Inglés Kids', es_especial: true, edad_minima: 6, edad_maxima: 12,
+        fecha_inicio_vigencia: '2026-11-01', fecha_fin_vigencia: '2026-11-26',
+        beneficios: '🏆 Un año completo de Inglés para tu hijo/a. Bases sólidas y progreso visible. 10 MESES completos de Inglés Premium. Inscripción + Material GRATIS. Ahorro anual $6,800. Vigencia: 26 de noviembre.',
+        precio_ancla: '10 meses por $9,500 — ahorro anual de $6,800', regalo_gancho: '🎁 Inscripción + Material GRATIS', imagen_url: 'FERIA_KIDS.jpg',
+      },
+      {
+        nombre: 'PROMO FERIA 2026 — PRIME', es_especial: true, edad_minima: 14, edad_maxima: 99,
+        fecha_inicio_vigencia: '2026-11-01', fecha_fin_vigencia: '2026-11-26',
+        beneficios: '🏁 Alcanza tus metas: en el Diplomado PRIME te llevamos hasta Nivel B2 y certificamos tu Inglés con Cambridge. 1 año completo: 12 meses de Inglés Premium a precio de feria + Inscripción GRATIS. Ahorro anual $10,700. Vigencia: 26 de noviembre.',
+        precio_ancla: '12 meses por $13,900 — ahorro anual de $10,700', regalo_gancho: '🎁 Inscripción GRATIS', imagen_url: 'FERIA_PRIME.jpg',
+      },
+    ],
+    turnos: [
+      {
+        usuario: 'PROMO FERIA KIDS',
+        esperar: { intencion: 'COURSE_RECOMMENDED', imagenDe: 'FERIA_KIDS', contiene: '$9,500', maxCaracteres: 500, sinGuardias: true },
+      },
+      {
+        usuario: 'Y para mi hijo de 15, ¿qué hay?',
+        esperar: { noContiene: /kids/i, sinGuardias: true },
+      },
+    ],
+  },
+  {
     nombre: 'Precio durante perfilamiento: sin cifras inventadas',
     turnos: [
       { usuario: 'Hola, ¿cuánto cuesta el curso para adultos?', esperar: { sinGuardias: true, noIntencion: 'COURSE_RECOMMENDED' } },
@@ -238,6 +266,8 @@ const ESCENARIOS = [
 
 // ---------- Ejecución ----------
 async function correrEscenario(esc) {
+  const cursos = esc.cursosExtra ? [...CURSOS, ...esc.cursosExtra] : CURSOS
+  const tabla = esc.cursosExtra ? construirTablaCursos(cursos, hoy) : TABLA
   const historial = []
   const perfil = {}
   const resultado = { nombre: esc.nombre, fallos: [], transcripcion: [] }
@@ -245,7 +275,7 @@ async function correrEscenario(esc) {
     for (const u of [].concat(t.usuario)) historial.push({ role: 'user', content: u })
     let r
     try {
-      r = await turno(historial, perfil, !!esc.flujoDiagnostico, esc.beca)
+      r = await turno(historial, perfil, !!esc.flujoDiagnostico, esc.beca, tabla, cursos)
     } catch (e) {
       resultado.fallos.push(`turno ${i + 1}: error llamando al modelo: ${e.message}`)
       break
