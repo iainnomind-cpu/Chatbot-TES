@@ -48,7 +48,7 @@ const BECA_PRIMARIAS = {
   escuela_fija: false,
   palabras_clave: ['beca alianza primarias', 'beca primaria', 'beca primarias', 'primarias'],
   respuesta_inicial: '¡Hola! 👋😊 Gracias por contactarnos y por tu interés en la Beca Alianza Primaria de Total English School 🇬🇧🎓\n\nCon gusto te compartimos toda la información sobre los beneficios.\n\n¿Me compartes el nombre de tu hijo(a) y la escuela a la que asiste? 😊',
-  instrucciones: 'OBJETIVO: reunir dos datos y pasar la conversación a un asesor.\n1. Necesitas el NOMBRE del alumno y la ESCUELA (primaria) a la que asiste.\n2. Si falta alguno, pídelo en una sola línea, amable y sin repetir todo el mensaje inicial.\n3. Guarda el nombre en datos.nombre_alumno y la escuela en datos.escuela.\n4. En cuanto tengas LOS DOS: agradece en una línea, avisa que un asesor le compartirá los beneficios en un momento y usa intención TRANSFER_HUMANO con escalation_reason "Beca Primarias: nombre y escuela recibidos".\n5. NO des precios, descuentos ni porcentajes: de eso se encarga el asesor.\n6. Si pregunta por costos antes de darte los datos, dile que el asesor le pasará los detalles y vuelve a pedir lo que falte.',
+  instrucciones: "OBJETIVO: tomar el nombre del alumno y pasar la conversación a un asesor, sin insistir.\n1. El único dato indispensable es el NOMBRE del alumno. La escuela es opcional.\n2. Si menciona la escuela, guárdala en datos.escuela, pero NUNCA la pidas de nuevo ni condiciones tu respuesta a ella.\n3. Si todavía no sabes el nombre, pídelo UNA sola vez, en una línea amable.\n4. En cuanto tengas el nombre (aunque no sepas la escuela): agradece en una línea, avisa que un asesor le compartirá los beneficios en un momento y usa intención TRANSFER_HUMANO con escalation_reason \"Beca Primarias: datos recibidos\".\n5. Guarda el nombre en datos.nombre_alumno.\n6. NO des precios, descuentos ni porcentajes: de eso se encarga el asesor.\n7. Si pregunta por costos, dile que el asesor le pasará los detalles y, si falta, pide el nombre.",
 }
 
 const hoy = new Date().toISOString().split('T')[0]
@@ -217,7 +217,7 @@ const ESCENARIOS = [
   },
   {
     // Flyer de primarias: pide los dos datos y pasa la conversación a un asesor
-    nombre: 'Beca Primarias: junta nombre y escuela, luego transfiere',
+    nombre: 'Beca Primarias: con el nombre basta para transferir',
     beca: BECA_PRIMARIAS,
     turnos: [
       {
@@ -225,18 +225,29 @@ const ESCENARIOS = [
         esperar: {
           contiene: /beca alianza primaria/i,
           contiene2: /nombre/i,
-          contiene3: /escuela/i,
           noContiene: /\$/,
           noIntencion: 'TRANSFER_HUMANO',
           sinGuardias: true,
         },
       },
       {
+        // Da solo el nombre: no debe insistir con la escuela
         usuario: 'Se llama Sofía Ramírez',
-        esperar: { contiene: /escuela|primaria/i, noIntencion: 'TRANSFER_HUMANO', maxCaracteres: 300 },
+        esperar: {
+          intencion: 'TRANSFER_HUMANO',
+          datosContiene: { nombre_alumno: /sof[ií]a/i },
+          noContiene: /escuela/i,
+          maxCaracteres: 250,
+        },
       },
+    ],
+  },
+  {
+    nombre: 'Beca Primarias: si dan nombre y escuela, guarda los dos',
+    beca: BECA_PRIMARIAS,
+    turnos: [
       {
-        usuario: 'Va en la Primaria Benito Juárez',
+        usuario: 'Hola, quiero info de la beca primarias. Es para Sofía Ramírez, va en la Primaria Benito Juárez',
         esperar: {
           intencion: 'TRANSFER_HUMANO',
           datosContiene: { nombre_alumno: /sof[ií]a/i, escuela: /ju[aá]rez/i },
