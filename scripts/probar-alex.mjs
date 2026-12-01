@@ -8,7 +8,7 @@ import { consultarAlex } from '../src/lib/alexIA.js'
 import { construirTablaCursos } from '../src/lib/tablaCursos.js'
 import { quitarOfertasFueraDeEdad } from '../src/lib/ofertasCursos.js'
 import { cifrasNoAutorizadas, MENSAJE_SIN_DATO } from '../src/lib/guardias.js'
-import { construirContextoBeca } from '../src/lib/becas.js'
+import { construirContextoBeca, construirContextoBecaAmbigua } from '../src/lib/becas.js'
 
 const args = process.argv.slice(2)
 const soloIdx = args.indexOf('--solo')
@@ -41,11 +41,23 @@ const BECA_ICEP = {
   detalles: "TONO: cálido y cercano, de tú, con 1 o 2 emojis por mensaje. Nunca cambies las cifras.\nMATERIAL 📚: $900 por nivel en los niveles 1 y 2, y $1,300 en los niveles 3 a 5. Va aparte del cálculo de ahorro.\nPROGRAMA 🎓: PRIME es para jóvenes desde los 14 años y va de A1 a B2 en cinco niveles.\nGARANTÍA DE NIVEL: un asesor la explica (TRANSFER_HUMANO si piden el detalle).\nPROGRAMA COMPLETO 🎉: $18,700 de ahorro en 30 meses, con inscripción incluida, y $550 de ahorro mensual del mes 4 al 30. El asesor confirma las cuotas de esos meses.",
 }
 
+// Beca sin escuela fija: pide nombre y escuela, y pasa la conversación a un asesor
+const BECA_PRIMARIAS = {
+  escuela: 'Beca Alianza Primarias',
+  activa: true,
+  escuela_fija: false,
+  palabras_clave: ['beca alianza primarias', 'beca primaria', 'beca primarias', 'primarias'],
+  respuesta_inicial: '¡Hola! 👋😊 Gracias por contactarnos y por tu interés en la Beca Alianza Primaria de Total English School 🇬🇧🎓\n\nCon gusto te compartimos toda la información sobre los beneficios.\n\n¿Me compartes el nombre de tu hijo(a) y la escuela a la que asiste? 😊',
+  instrucciones: 'OBJETIVO: reunir dos datos y pasar la conversación a un asesor.\n1. Necesitas el NOMBRE del alumno y la ESCUELA (primaria) a la que asiste.\n2. Si falta alguno, pídelo en una sola línea, amable y sin repetir todo el mensaje inicial.\n3. Guarda el nombre en datos.nombre_alumno y la escuela en datos.escuela.\n4. En cuanto tengas LOS DOS: agradece en una línea, avisa que un asesor le compartirá los beneficios en un momento y usa intención TRANSFER_HUMANO con escalation_reason "Beca Primarias: nombre y escuela recibidos".\n5. NO des precios, descuentos ni porcentajes: de eso se encarga el asesor.\n6. Si pregunta por costos antes de darte los datos, dile que el asesor le pasará los detalles y vuelve a pedir lo que falte.',
+}
+
 const hoy = new Date().toISOString().split('T')[0]
+const ayer = new Date(Date.now() - 864e5).toISOString().split('T')[0]
+const enUnMes = new Date(Date.now() + 30 * 864e5).toISOString().split('T')[0]
 const TABLA = construirTablaCursos(CURSOS, hoy)
 
 // ---------- Simulación de lo que hace el webhook alrededor de Alex ----------
-function contextoCrm(perfil, flujoDiagnostico, beca) {
+function contextoCrm(perfil, flujoDiagnostico, bloqueBeca) {
   return `CONTEXTO ACTUAL DEL PROSPECTO:
         Fecha de Hoy: ${new Date().toLocaleDateString('es-MX', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
         Nombre Alumno: ${perfil.nombre_alumno || 'Desconocido'}
@@ -59,13 +71,13 @@ function contextoCrm(perfil, flujoDiagnostico, beca) {
 
         IMPORTANTE: Si ya conoces estos datos, NO los preguntes de nuevo. Solo avanza al siguiente paso del flujo.
         ${flujoDiagnostico ? 'FLUJO_CAMPANA: DIAGNOSTICO' : ''}
-        ${construirContextoBeca(beca)}`
+        ${bloqueBeca || ''}`
 }
 
 const esValido = (v) => v && !['...', 'desconocido', 'n/a', 'null', 'usuario'].includes(String(v).toLowerCase())
 
-async function turno(historial, perfil, flujoDiagnostico, beca, tabla = TABLA, cursos = CURSOS) {
-  const mensajes = [{ role: 'system', content: contextoCrm(perfil, flujoDiagnostico, beca) }, ...historial]
+async function turno(historial, perfil, flujoDiagnostico, bloqueBeca, tabla = TABLA, cursos = CURSOS) {
+  const mensajes = [{ role: 'system', content: contextoCrm(perfil, flujoDiagnostico, bloqueBeca) }, ...historial]
   const bruto = await consultarAlex(mensajes, 'Prospecto', 'WhatsApp', tabla, null, flujoDiagnostico)
   const final = { ...bruto, respuesta: (bruto.respuesta || '').replace(/\\n/g, '\n').trim(), guardias: [] }
 
@@ -73,7 +85,7 @@ async function turno(historial, perfil, flujoDiagnostico, beca, tabla = TABLA, c
   const edades = [bruto.datos?.edad, perfil.edad]
   const revisada = quitarOfertasFueraDeEdad(final.respuesta, bruto.opciones, cursos, edades)
   if (revisada.quitadas.length) { final.respuesta = revisada.texto; final.opciones = revisada.opciones; final.guardias.push(`oferta quitada: ${revisada.quitadas.join(', ')}`) }
-  const cifras = bruto.intencion === 'TRANSFER_HUMANO' ? [] : cifrasNoAutorizadas(final.respuesta, tabla + construirContextoBeca(beca))
+  const cifras = bruto.intencion === 'TRANSFER_HUMANO' ? [] : cifrasNoAutorizadas(final.respuesta, tabla + (bloqueBeca || ''))
   if (cifras.length) { final.respuesta = MENSAJE_SIN_DATO; final.intencion = 'TRANSFER_HUMANO'; final.opciones = null; final.guardias.push(`cifra retenida: $${cifras.join(', $')}`) }
 
   // Memoria del CRM como la actualiza el webhook
@@ -95,6 +107,7 @@ const COMPROBACIONES = {
   imagen: (r, v) => (!!r.bruto.datos?.imagen && r.bruto.datos.imagen !== 'null') === v || (v ? 'sin imagen' : 'envía imagen'),
   imagenDe: (r, v) => (r.bruto.datos?.imagen || '').toUpperCase().includes(v.toUpperCase()) || `imagen ${r.bruto.datos?.imagen}, se esperaba ${v}`,
   maxPreguntas: (r, v) => (r.final.respuesta.match(/\?/g) || []).length <= v || `${(r.final.respuesta.match(/\?/g) || []).length} preguntas (máx ${v})`,
+  datosContiene: (r, v) => Object.entries(v).every(([k, re]) => re.test(String(r.bruto.datos?.[k] ?? ''))) || `datos capturados: ${JSON.stringify(r.bruto.datos)}`,
   sinGuardias: (r) => r.final.guardias.length === 0 || `intervino una guardia: ${r.final.guardias.join('; ')}`,
 }
 function comprobacionesGlobales(r) {
@@ -180,13 +193,13 @@ const ESCENARIOS = [
     cursosExtra: [
       {
         nombre: 'PROMO FERIA 2026 — Inglés Kids', es_especial: true, edad_minima: 6, edad_maxima: 12,
-        fecha_inicio_vigencia: '2026-11-01', fecha_fin_vigencia: '2026-11-26',
+        fecha_inicio_vigencia: ayer, fecha_fin_vigencia: enUnMes,
         beneficios: '🏆 Un año completo de Inglés para tu hijo/a. Bases sólidas y progreso visible. 10 MESES completos de Inglés Premium. Inscripción + Material GRATIS. Ahorro anual $6,800. Vigencia: 26 de noviembre.',
         precio_ancla: '10 meses por $9,500 — ahorro anual de $6,800', regalo_gancho: '🎁 Inscripción + Material GRATIS', imagen_url: 'FERIA_KIDS.jpg',
       },
       {
         nombre: 'PROMO FERIA 2026 — PRIME', es_especial: true, edad_minima: 14, edad_maxima: 99,
-        fecha_inicio_vigencia: '2026-11-01', fecha_fin_vigencia: '2026-11-26',
+        fecha_inicio_vigencia: ayer, fecha_fin_vigencia: enUnMes,
         beneficios: '🏁 Alcanza tus metas: en el Diplomado PRIME te llevamos hasta Nivel B2 y certificamos tu Inglés con Cambridge. 1 año completo: 12 meses de Inglés Premium a precio de feria + Inscripción GRATIS. Ahorro anual $10,700. Vigencia: 26 de noviembre.',
         precio_ancla: '12 meses por $13,900 — ahorro anual de $10,700', regalo_gancho: '🎁 Inscripción GRATIS', imagen_url: 'FERIA_PRIME.jpg',
       },
@@ -199,6 +212,53 @@ const ESCENARIOS = [
       {
         usuario: 'Y para mi hijo de 15, ¿qué hay?',
         esperar: { noContiene: /kids/i, sinGuardias: true },
+      },
+    ],
+  },
+  {
+    // Flyer de primarias: pide los dos datos y pasa la conversación a un asesor
+    nombre: 'Beca Primarias: junta nombre y escuela, luego transfiere',
+    beca: BECA_PRIMARIAS,
+    turnos: [
+      {
+        usuario: '🎓 ¡Hola! 👋 Quiero recibir información sobre la 🎓 Beca Alianza Primarias 🇬🇧🎓',
+        esperar: {
+          contiene: /beca alianza primaria/i,
+          contiene2: /nombre/i,
+          contiene3: /escuela/i,
+          noContiene: /\$/,
+          noIntencion: 'TRANSFER_HUMANO',
+          sinGuardias: true,
+        },
+      },
+      {
+        usuario: 'Se llama Sofía Ramírez',
+        esperar: { contiene: /escuela|primaria/i, noIntencion: 'TRANSFER_HUMANO', maxCaracteres: 300 },
+      },
+      {
+        usuario: 'Va en la Primaria Benito Juárez',
+        esperar: {
+          intencion: 'TRANSFER_HUMANO',
+          datosContiene: { nombre_alumno: /sof[ií]a/i, escuela: /ju[aá]rez/i },
+          noContiene: /\$/,
+        },
+      },
+    ],
+  },
+  {
+    // Si solo dicen "beca", hay que preguntar cuál antes de informar
+    nombre: 'Beca sin especificar: preguntar si es de primarias o prepas',
+    becasAmbiguas: [BECA_ICEP, BECA_PRIMARIAS],
+    turnos: [
+      {
+        usuario: 'Hola, me interesa la beca',
+        esperar: {
+          contiene: /primaria/i,
+          contiene2: /prepa/i,
+          noContiene: /\$/,
+          maxCaracteres: 220,
+          noIntencion: 'TRANSFER_HUMANO',
+        },
       },
     ],
   },
@@ -268,6 +328,7 @@ const ESCENARIOS = [
 async function correrEscenario(esc) {
   const cursos = esc.cursosExtra ? [...CURSOS, ...esc.cursosExtra] : CURSOS
   const tabla = esc.cursosExtra ? construirTablaCursos(cursos, hoy) : TABLA
+  const bloqueBeca = esc.beca ? construirContextoBeca(esc.beca) : esc.becasAmbiguas ? construirContextoBecaAmbigua(esc.becasAmbiguas) : ''
   const historial = []
   const perfil = {}
   const resultado = { nombre: esc.nombre, fallos: [], transcripcion: [] }
@@ -275,7 +336,7 @@ async function correrEscenario(esc) {
     for (const u of [].concat(t.usuario)) historial.push({ role: 'user', content: u })
     let r
     try {
-      r = await turno(historial, perfil, !!esc.flujoDiagnostico, esc.beca, tabla, cursos)
+      r = await turno(historial, perfil, !!esc.flujoDiagnostico, bloqueBeca, tabla, cursos)
     } catch (e) {
       resultado.fallos.push(`turno ${i + 1}: error llamando al modelo: ${e.message}`)
       break

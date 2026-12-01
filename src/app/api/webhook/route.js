@@ -13,7 +13,7 @@ import { normalizarCurso } from "@/lib/cursos";
 import { cifrasNoAutorizadas, MENSAJE_SIN_DATO } from "@/lib/guardias";
 import { etapaSugerida, etapaAAvanzar } from "@/lib/etapas";
 import { construirTablaCursos } from "@/lib/tablaCursos";
-import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta } from "@/lib/becas";
+import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta, mencionaBeca, construirContextoBecaAmbigua } from "@/lib/becas";
 import axios from "axios";
 
 export const maxDuration = 60;
@@ -779,10 +779,16 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
             await supabase.from('conversaciones').update({ beca_id: beca.id }).eq('id', convExist.id);
           }
           // Guardar la escuela sirve además para la variable {escuela} de las plantillas
-          if (prosExist?.id && !freshPros.escuela) {
+          // Solo si el convenio es de una escuela concreta: en la de Primarias la escuela
+          // la dice el papá más adelante
+          if (prosExist?.id && !freshPros.escuela && beca.escuela_fija !== false) {
             await supabase.from('prospectos').update({ escuela: beca.escuela }).eq('id', prosExist.id);
             freshPros.escuela = beca.escuela;
           }
+        } else if (mencionaBeca(texto)) {
+          // Dijo "beca" sin decir cuál: Alex pregunta antes de informar
+          becaContexto = construirContextoBecaAmbigua(becasDb);
+          if (becaContexto) console.log(`🎓 [BECA] Pregunta ambigua sobre becas para ${remitenteId}`);
         }
       }
     } catch (eBeca) {
@@ -1039,6 +1045,7 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
                 nivel: datos.nivel || null,
                 horario: datos.horario || null,
                 curso_interes: cursoNormalizado,
+                escuela: datos.escuela || null,
                 canal: plataforma,
                 estado: "Borrador",
               })
@@ -1074,6 +1081,8 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
             updateData.curso_interes = cursoNormalizado;
           else if (cursoNormalizado && !prosExist.curso_interes)
             updateData.curso_interes = cursoNormalizado;
+          if (datos.escuela && !isInvalidName(datos.escuela))
+            updateData.escuela = String(datos.escuela).trim();
           if (datos.categoria_edad)
             updateData.categoria_edad = datos.categoria_edad;
           if (datos.lead_score && !isInvalidName(datos.lead_score))

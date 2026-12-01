@@ -63,5 +63,24 @@ ${beca.detalles ? `DETALLES (responde SOLO lo que pregunten, con estos datos):
 """
 ${beca.detalles}
 """` : ''}
+${beca.instrucciones ? `INSTRUCCIONES ESPECIALES DE ESTA BECA (tienen prioridad sobre todo lo demás):
+"""
+${beca.instrucciones}
+"""` : ''}
+`
+}
+
+// ¿El mensaje habla de una beca sin decir cuál?
+export const mencionaBeca = (texto) => /\bbecas?\b/.test(limpiar(texto))
+
+// Cuando hay varias becas y no se sabe cuál quiere, Alex pregunta antes de informar
+export function construirContextoBecaAmbigua(becas) {
+  const nombres = (becas || []).filter(b => b.activa !== false).map(b => b.escuela)
+  if (nombres.length < 2) return ''
+  return `
+BECA_CONVENIO AMBIGUA — pregunta por una beca pero no dijo cuál.
+Becas disponibles: ${nombres.join(' | ')}.
+Responde SOLO una línea preguntando cuál le interesa (ej: "¡Claro! 😊 ¿Buscas la Beca Alianza para Primarias o para Prepas?") y en "opciones" pon exactamente ["Beca Primarias", "Beca Prepas"].
+NO des información, precios ni beneficios de ninguna beca hasta que lo aclare.
 `
 }
