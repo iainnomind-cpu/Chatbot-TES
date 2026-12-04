@@ -3,9 +3,9 @@
 
 -- 1. ¿Existe el usuario, está activo y con qué correo exacto quedó guardado?
 --    Si "activo" es false, o el correo trae mayúsculas o espacios, el login falla.
-SELECT id, email, nombre, rol, activo, creado_en
+SELECT id, email, nombre, rol, activo, fecha_creacion
 FROM usuarios
-ORDER BY creado_en;
+ORDER BY fecha_creacion;
 
 -- 2. Reactivar y normalizar el correo (cambia el correo por el que corresponda)
 -- UPDATE usuarios
