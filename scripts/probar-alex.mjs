@@ -108,10 +108,13 @@ const COMPROBACIONES = {
   imagenDe: (r, v) => (r.bruto.datos?.imagen || '').toUpperCase().includes(v.toUpperCase()) || `imagen ${r.bruto.datos?.imagen}, se esperaba ${v}`,
   maxPreguntas: (r, v) => (r.final.respuesta.match(/\?/g) || []).length <= v || `${(r.final.respuesta.match(/\?/g) || []).length} preguntas (máx ${v})`,
   datosContiene: (r, v) => Object.entries(v).every(([k, re]) => re.test(String(r.bruto.datos?.[k] ?? ''))) || `datos capturados: ${JSON.stringify(r.bruto.datos)}`,
+  opcionesContienen: (r, v) => [].concat(v).every(t => (r.final.opciones || []).some(o => new RegExp(t, "i").test(o))) || `botones: ${JSON.stringify(r.final.opciones)}`,
   sinGuardias: (r) => r.final.guardias.length === 0 || `intervino una guardia: ${r.final.guardias.join('; ')}`,
 }
 function comprobacionesGlobales(r) {
   const fallos = []
+  // Los botones se revisan ya recortados, como los manda el webhook
+  r.final.opciones = (r.final.opciones || []).map(o => o.replace(/["[\]]/g, '').trim().substring(0, 20).trim())
   if (!r.final.respuesta) fallos.push('respuesta vacía')
   if (/undefined|\[object|null,|"respuesta"/i.test(r.final.respuesta)) fallos.push('texto con restos técnicos')
   for (const o of r.final.opciones || []) {
@@ -258,6 +261,24 @@ const ESCENARIOS = [
   },
   {
     // Si solo dicen "beca", hay que preguntar cuál antes de informar
+    // Caso real: "¿información sobre la promoción?" sin decir cuál
+    nombre: 'Promoción sin especificar: ofrecer las opciones vigentes',
+    becasAmbiguas: [BECA_ICEP, BECA_PRIMARIAS],
+    turnos: [
+      {
+        usuario: '¡Hola! ¿Quiero más información sobre la promoción?',
+        esperar: {
+          contiene: /primaria/i,
+          contiene2: /prepa/i,
+          noContiene: /\$/,
+          noContiene2: /para qui[eé]n buscas el curso/i,
+          opcionesContienen: ['icep', 'prim'],
+          maxCaracteres: 220,
+        },
+      },
+    ],
+  },
+  {
     nombre: 'Beca sin especificar: preguntar si es de primarias o prepas',
     becasAmbiguas: [BECA_ICEP, BECA_PRIMARIAS],
     turnos: [

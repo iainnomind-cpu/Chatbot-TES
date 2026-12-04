@@ -70,17 +70,22 @@ ${beca.instrucciones}
 `
 }
 
-// ¿El mensaje habla de una beca sin decir cuál?
-export const mencionaBeca = (texto) => /\bbecas?\b/.test(limpiar(texto))
+// ¿Pregunta por una beca o por "la promoción" sin decir cuál?
+export const preguntaPorBecaOPromo = (texto) =>
+  /\bbecas?\b|\bpromo(?:cion|ciones|s)?\b|\bdescuentos?\b/.test(limpiar(texto))
 
-// Cuando hay varias becas y no se sabe cuál quiere, Alex pregunta antes de informar
-export function construirContextoBecaAmbigua(becas) {
-  const nombres = (becas || []).filter(b => b.activa !== false).map(b => b.escuela)
-  if (nombres.length < 2) return ''
+// Cuando hay varias opciones y no se sabe cuál quiere, Alex pregunta antes de informar
+export function construirContextoBecaAmbigua(becas, promos = []) {
+  const opciones = [
+    ...(becas || []).filter(b => b.activa !== false).map(b => b.escuela),
+    ...(promos || []).map(p => p.nombre).filter(Boolean),
+  ]
+  if (opciones.length < 2) return ''
   return `
-BECA_CONVENIO AMBIGUA — pregunta por una beca pero no dijo cuál.
-Becas disponibles: ${nombres.join(' | ')}.
-Responde SOLO una línea preguntando cuál le interesa (ej: "¡Claro! 😊 ¿Buscas la Beca Alianza para Primarias o para Prepas?") y en "opciones" pon exactamente ["Beca Primarias", "Beca Prepas"].
-NO des información, precios ni beneficios de ninguna beca hasta que lo aclare.
+BECA_CONVENIO AMBIGUA — pregunta por una beca o promoción pero no dijo cuál.
+Opciones vigentes: ${opciones.join(' | ')}.
+Responde SOLO una línea preguntando cuál le interesa y NOMBRÁNDOLAS en el texto, porque los botones no siempre se ven (ej: "¡Claro! 😊 ¿Te interesa la beca para Primarias o la de Prepa ICEP?").
+Además, en "opciones" pon hasta 3 botones con esos nombres acortados a 20 caracteres, sin emojis.
+NO des información, precios ni beneficios de ninguna hasta que lo aclare.
 `
 }

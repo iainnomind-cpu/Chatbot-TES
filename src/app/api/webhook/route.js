@@ -13,7 +13,7 @@ import { normalizarCurso } from "@/lib/cursos";
 import { cifrasNoAutorizadas, MENSAJE_SIN_DATO } from "@/lib/guardias";
 import { etapaSugerida, etapaAAvanzar } from "@/lib/etapas";
 import { construirTablaCursos } from "@/lib/tablaCursos";
-import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta, mencionaBeca, construirContextoBecaAmbigua } from "@/lib/becas";
+import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta, preguntaPorBecaOPromo, construirContextoBecaAmbigua } from "@/lib/becas";
 import axios from "axios";
 
 export const maxDuration = 60;
@@ -761,6 +761,14 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
       }
     }
 
+    // Los cursos se cargan antes de las becas: si preguntan por "la promoción" sin decir
+    // cuál, hay que ofrecerle también las promociones vigentes
+    const { data: cursosDb } = await supabase.from("cursos").select("*");
+    const hoyStr = new Date().toISOString().split("T")[0];
+    const promosVigentes = (cursosDb || []).filter(
+      (c) => c.es_especial && (!c.fecha_fin_vigencia || c.fecha_fin_vigencia >= hoyStr),
+    );
+
     // === BECA POR CONVENIO (flyers de prepas: el alumno escribe "BECA PREPA") ===
     let becaContexto = '';
     let becaActiva = null;
@@ -785,9 +793,9 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
             await supabase.from('prospectos').update({ escuela: beca.escuela }).eq('id', prosExist.id);
             freshPros.escuela = beca.escuela;
           }
-        } else if (mencionaBeca(texto)) {
-          // Dijo "beca" sin decir cuál: Alex pregunta antes de informar
-          becaContexto = construirContextoBecaAmbigua(becasDb);
+        } else if (preguntaPorBecaOPromo(texto)) {
+          // Dijo "beca" o "la promoción" sin decir cuál: Alex pregunta antes de informar
+          becaContexto = construirContextoBecaAmbigua(becasDb, promosVigentes);
           if (becaContexto) console.log(`🎓 [BECA] Pregunta ambigua sobre becas para ${remitenteId}`);
         }
       }
@@ -825,8 +833,6 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
 
 
     // OBTENER CURSOS REALES DE LA BASE DE DATOS
-    const { data: cursosDb } = await supabase.from("cursos").select("*");
-    const hoyStr = new Date().toISOString().split("T")[0];
     const tablaDinamicaCursos = construirTablaCursos(cursosDb, hoyStr);
 
     // Obtener configuración del bot (horarios, brechas) y citas existentes para evitar cruces
@@ -1311,7 +1317,9 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
     let opcionesLimpias =
       opciones && Array.isArray(opciones) && opciones.length > 0
         ? opciones
-            .map((o) => o.replace(/["\[\]]/g, "").trim())
+            // WhatsApp corta los botones a 20 caracteres: recortarlos aquí deja el mismo
+            // texto en el chat, en el inbox y en el botón
+            .map((o) => o.replace(/["\[\]]/g, "").trim().substring(0, 20).trim())
             .filter((o) => o !== "" && !o.toLowerCase().includes("opcional"))
         : null;
 
