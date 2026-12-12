@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { supabaseAdmin as supabase } from '@/lib/supabase'
 import axios from 'axios'
 import { enviarPush } from '@/lib/enviarPush'
+import { enviarInstagram, renovarTokenInstagram } from '@/lib/instagram'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30 // Vercel max for hobby
@@ -51,7 +52,9 @@ export async function GET(request) {
       const msj = `⏰ ¡Hola ${nombre}! Te escribimos de Total English para recordarte que tu cita programada es hoy a las ${cita.hora}. ¡Te esperamos! 😊`
 
       try {
-        if (canal === 'messenger' || canal === 'instagram') {
+        if (canal === 'instagram') {
+          await enviarInstagram(telefono, { text: msj });
+        } else if (canal === 'messenger') {
           const token = process.env.META_PAGE_TOKEN;
           if (token) {
             await axios.post(`https://graph.facebook.com/v20.0/me/messages`, {
@@ -113,6 +116,9 @@ export async function GET(request) {
     } catch (eResumen) {
       console.error('Error en resumen de seguimientos:', eResumen.message)
     }
+
+    // El token de Instagram caduca a los 60 días: se renueva una vez por semana
+    resultados.token_instagram = await renovarTokenInstagram()
 
     return NextResponse.json({ success: true, ...resultados })
   } catch (err) {

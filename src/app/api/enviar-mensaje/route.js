@@ -3,6 +3,7 @@ import axios from 'axios'
 import { supabaseAdmin as supabase } from "@/lib/supabase"
 import { tieneIdDeMeta } from '@/lib/mensajeria'
 import { subirMediaMeta } from '@/lib/mediaMeta'
+import { enviarInstagram } from '@/lib/instagram'
 
 export async function POST(solicitud) {
   try {
@@ -63,7 +64,7 @@ export async function POST(solicitud) {
 
     if (plataforma === 'messenger' || plataforma === 'instagram') {
       const pageToken = process.env.META_PAGE_TOKEN;
-      if (!pageToken) return NextResponse.json({ error: 'Falta configurar META_PAGE_TOKEN en el servidor' }, { status: 500 });
+      if (plataforma === 'messenger' && !pageToken) return NextResponse.json({ error: 'Falta configurar META_PAGE_TOKEN en el servidor' }, { status: 500 });
       
       const url = `https://graph.facebook.com/v20.0/me/messages`;
       let payload = {
@@ -89,9 +90,11 @@ export async function POST(solicitud) {
       }
 
       try {
-        const res = await axios.post(url, payload, { params: { access_token: pageToken } });
-        await guardarEnBD(res.data);
-        return NextResponse.json({ exito: true, metaResponse: res.data }, { status: 200 });
+        const datos = plataforma === 'instagram'
+          ? await enviarInstagram(to, payload.message)
+          : (await axios.post(url, payload, { params: { access_token: pageToken } })).data;
+        await guardarEnBD(datos);
+        return NextResponse.json({ exito: true, metaResponse: datos }, { status: 200 });
       } catch (error) {
         console.error(`❌ ERROR META API (${plataforma}):`, error.response?.data || error.message);
         return NextResponse.json({ error: error.response?.data?.error?.message || 'Error Meta API' }, { status: 400 });

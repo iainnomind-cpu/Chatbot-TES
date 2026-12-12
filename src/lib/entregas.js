@@ -46,14 +46,25 @@ export async function registrarEstadoEntrega(supabase, status) {
   return data?.length || 0
 }
 
-// Tras enviar un mensaje del bot: guarda el wamid (si Meta lo devolvió) o lo marca como fallido
+// Tras enviar un mensaje del bot: guarda el id que devolvió Meta o lo marca como fallido.
+// WhatsApp devuelve un wamid (para los estados de entrega); Messenger/Instagram un mid, que se
+// guarda en id_mensaje_meta para reconocer el echo de ese mensaje.
 export async function marcarEnvio(supabase, idMensaje, resultado) {
   if (!idMensaje) return
-  const cambios = typeof resultado === 'string' && resultado
-    ? { wamid: resultado, estado_entrega: 'sent' }
-    : resultado
-      ? { estado_entrega: 'sent' } // Messenger/Instagram no devuelven id reutilizable
+  let cambios
+  if (typeof resultado === 'string' && resultado) {
+    cambios = resultado.startsWith('wamid.')
+      ? { wamid: resultado, estado_entrega: 'sent' }
+      : { id_mensaje_meta: resultado, estado_entrega: 'sent' }
+  } else {
+    cambios = resultado
+      ? { estado_entrega: 'sent' }
       : { estado_entrega: 'failed', error_entrega: 'Meta rechazó el envío (ver registros del servidor)' }
-  const { error } = await supabase.from('mensajes').update(cambios).eq('id', idMensaje)
+  }
+  let { error } = await supabase.from('mensajes').update(cambios).eq('id', idMensaje)
+  // Un mismo envío partido en varias burbujas: el mid solo puede quedarse en la primera
+  if (error?.code === '23505' && cambios.id_mensaje_meta) {
+    ;({ error } = await supabase.from('mensajes').update({ estado_entrega: 'sent' }).eq('id', idMensaje))
+  }
   if (error) console.error('[ENTREGA] No se pudo marcar el envío', idMensaje, ':', error.message)
 }

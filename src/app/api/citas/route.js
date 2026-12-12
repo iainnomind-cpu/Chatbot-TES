@@ -2,6 +2,7 @@ import { supabaseAdmin as supabase } from '@/lib/supabase'
 import { NextResponse } from 'next/server'
 import axios from 'axios'
 import { sendMetaConversionEvent } from '@/lib/metaCAPI'
+import { enviarInstagram } from '@/lib/instagram'
 
 export const dynamic = 'force-dynamic'
 
@@ -112,7 +113,9 @@ export async function PATCH(solicitud) {
     const msj = `¡Hola ${nombre}! 🎉 Te confirmamos que tu cita para el ${cita.fecha} a las ${cita.hora} ha sido agendada con éxito. ¿Tienes alguna duda al respecto antes de tu ${tipoAtencion}?`;
 
     try {
-      if (canal === 'messenger' || canal === 'instagram') {
+      if (canal === 'instagram') {
+        await enviarInstagram(telefono, { text: msj });
+      } else if (canal === 'messenger') {
         const token = process.env.META_PAGE_TOKEN;
         if (token) {
           await axios.post(`https://graph.facebook.com/v20.0/me/messages`, {

@@ -14,6 +14,7 @@ import { cifrasNoAutorizadas, MENSAJE_SIN_DATO } from "@/lib/guardias";
 import { etapaSugerida, etapaAAvanzar } from "@/lib/etapas";
 import { construirTablaCursos } from "@/lib/tablaCursos";
 import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta, preguntaPorBecaOPromo, construirContextoBecaAmbigua } from "@/lib/becas";
+import { enviarInstagram, obtenerPerfilInstagram } from "@/lib/instagram";
 import axios from "axios";
 
 export const maxDuration = 60;
@@ -99,6 +100,7 @@ export async function POST(solicitud) {
     let referralData = null; // { source_id, headline, body, source_type }
     let receptorOriginal = "me";
     let esEchoDeHumano = false;
+    let appIdEcho = null; // app que mandó el mensaje, cuando Meta lo informa en el echo
     let urlArchivoEntrante = null; // URL de imagen/video enviada por el prospecto
     let tipoMensajeEntrante = "texto"; // tipo del mensaje entrante
 
@@ -195,6 +197,7 @@ export async function POST(solicitud) {
           plataforma = cuerpo.object === "page" ? "messenger" : "instagram";
           if (evento.message.is_echo) {
             esEchoDeHumano = true;
+            appIdEcho = evento.message.app_id ? String(evento.message.app_id) : null;
             remitenteId = String(evento.recipient?.id);
             receptorOriginal = String(evento.sender?.id);
           } else {
@@ -259,6 +262,13 @@ export async function POST(solicitud) {
 
     remitenteId = String(remitenteId);
     console.log("✅ [3/10] MENSAJE ACEPTADO — plataforma:", plataforma, "| remitente:", remitenteId, "| texto:", texto.substring(0, 80));
+
+    // Meta también manda echo de lo que envían el bot y el CRM. Solo lo escrito directo en
+    // Instagram/Messenger cuenta como asesor; si no, el bot se apagaría con su propia respuesta.
+    if (esEchoDeHumano && await esEchoPropio(mensajeId, appIdEcho)) {
+      console.log("⏭️ [ECHO] Es un mensaje que mandó la app; se ignora:", mensajeId);
+      return NextResponse.json({ estado: "echo_propio_ignorado" }, { status: 200 });
+    }
 
     if (plataforma === "messenger" || plataforma === "instagram") {
       const nombreMeta = await obtenerNombrePerfilMeta(remitenteId, plataforma);
@@ -1534,13 +1544,44 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
 
 
 
+// ¿El echo corresponde a un mensaje que mandó esta app (bot o CRM)?
+// Messenger informa la app que lo envió; en Instagram se busca su id entre los mensajes ya guardados,
+// dando unos segundos porque el echo puede llegar antes de que el bot termine de guardarlo.
+async function esEchoPropio(mid, appId) {
+  if (appId && process.env.META_APP_ID && appId === String(process.env.META_APP_ID)) return true;
+  if (!mid) return false;
+  for (let intento = 0; intento < 4; intento++) {
+    const { data } = await supabase.from("mensajes").select("id").eq("id_mensaje_meta", mid).limit(1).maybeSingle();
+    if (data) return true;
+    await sleep(1500);
+  }
+  return false;
+}
+
 async function obtenerNombrePerfilMeta(id, plataforma) {
   try {
+    if (!id || id.length < 5) return "Prospecto";
+    if (plataforma === "instagram") {
+      let perfil;
+      try {
+        perfil = await obtenerPerfilInstagram(id);
+      } catch {
+        // Algunas cuentas no comparten el usuario: se intenta solo con el nombre
+        perfil = await obtenerPerfilInstagram(id, "name");
+      }
+      const name = perfil?.name;
+      const username = perfil?.username;
+      if (name && username && name.toLowerCase() !== username.toLowerCase()) return `${name} (@${username})`;
+      if (username) return `@${username}`;
+      if (name) return name;
+      return "Prospecto";
+    }
+
     const token = process.env.META_PAGE_TOKEN;
-    if (!token || !id || id.length < 5) return "Prospecto";
+    if (!token) return "Prospecto";
     const campos = plataforma === "messenger" ? "first_name,last_name" : "name,username";
     const url = `https://graph.facebook.com/v20.0/${id}?fields=${campos}&access_token=${token}`;
-    
+
     try {
       const res = await axios.get(url);
       if (res.data) {
@@ -1644,9 +1685,9 @@ async function enviarMensajeMessenger(to, mensaje, imagen, opciones, receptorOri
       payload.message = { text: mensaje };
     }
 
-    await axios.post(url, payload, { params: { access_token: token } });
+    const res = await axios.post(url, payload, { params: { access_token: token } });
     console.log(`✅ Mensaje de Meta enviado con éxito a ${to} en messenger`);
-    return true;
+    return res.data?.message_id || true;
   } catch (error) {
     console.error(`❌ ERROR META API (messenger) al enviar a ${to}:`, JSON.stringify(error.response?.data || error.message, null, 2));
     return false;
@@ -1655,33 +1696,19 @@ async function enviarMensajeMessenger(to, mensaje, imagen, opciones, receptorOri
 
 async function enviarMensajeInstagram(to, mensaje, imagen, receptorOriginal) {
   try {
-    const token = process.env.META_PAGE_TOKEN;
-    const url = `https://graph.facebook.com/v20.0/me/messages`;
-    
-    console.log(`🚀 [PRE-SEND IG] Sender (Pagina): ${receptorOriginal} | Recipient: ${to} | Endpoint: ${url} | Token: ${token ? token.substring(0, 15) + '...' : 'MISSING'}`);
-    
-    let payload = { 
-      recipient: { id: String(to) },
-      message: {} 
-    };
+    console.log(`🚀 [PRE-SEND IG] Cuenta: ${receptorOriginal} | Recipient: ${to}`);
 
+    let respuesta;
     if (imagen) {
-      payload.message.attachment = {
-        type: "image",
-        payload: { url: imagen }
-      };
-      if (mensaje) {
-          await axios.post(url, payload, { params: { access_token: token } });
-          payload.message = { text: mensaje };
-          delete payload.message.attachment;
-      }
+      respuesta = await enviarInstagram(to, { attachment: { type: "image", payload: { url: imagen } } });
+      if (mensaje) respuesta = await enviarInstagram(to, { text: mensaje });
     } else {
-      payload.message = { text: mensaje };
+      respuesta = await enviarInstagram(to, { text: mensaje });
     }
 
-    await axios.post(url, payload, { params: { access_token: token } });
     console.log(`✅ Mensaje de Meta enviado con éxito a ${to} en instagram`);
-    return true;
+    // Devuelve el id del mensaje para reconocer su echo y no confundirlo con un asesor
+    return respuesta?.message_id || true;
   } catch (error) {
     console.error(`❌ ERROR META API (instagram) al enviar a ${to}:`, JSON.stringify(error.response?.data || error.message, null, 2));
     return false;

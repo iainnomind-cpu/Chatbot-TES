@@ -2,6 +2,7 @@ import { supabaseAdmin as supabase } from '@/lib/supabase'
 import { NextResponse } from 'next/server'
 import axios from 'axios'
 import { construirPayload, variablesDe, tokensSinDato } from '@/lib/plantillasWhatsapp'
+import { enviarInstagram } from '@/lib/instagram'
 
 export const dynamic = 'force-dynamic'
 
@@ -139,7 +140,7 @@ export async function POST(solicitud) {
       ? `https://graph.facebook.com/v20.0/me/messages`
       : `https://graph.facebook.com/v18.0/${phoneId}/messages`;
 
-    if (!token) {
+    if (!token && campana.canal !== 'instagram') {
       return NextResponse.json({ error: 'Faltan credenciales del Token de Meta en el servidor' }, { status: 500 })
     }
 
@@ -238,7 +239,13 @@ export async function POST(solicitud) {
       }
 
       try {
-        await axios.post(url, payload, headers)
+        if (campana.canal === 'instagram') {
+          const { message, ...extra } = payload
+          delete extra.recipient
+          await enviarInstagram(to, message, extra)
+        } else {
+          await axios.post(url, payload, headers)
+        }
         enviadosExitosos++
       } catch (error) {
          console.warn(`⚠️ Falló envío de campaña a ${to}:`, error.response?.data || error.message)
