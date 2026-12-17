@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/componentes/AuthProvider'
 import { convertirAMp3, tieneIdDeMeta, FORMATO_NOTA_VOZ, navegadorGrabaNotaDeVoz } from '@/lib/mensajeria'
+import { prepararImagenParaEnvio } from '@/lib/imagenWhatsapp'
 
 // Estado real que reporta WhatsApp. Antes la palomita azul solo indicaba que un asesor abrió el chat.
 const PALOMITAS = {
@@ -464,7 +465,10 @@ export default function PaginaInbox() {
     if (!archivoBorrador || enviandoArchivo) return
     try {
       setEnviandoArchivo(true)
-      const publicUrl = await subirAStorage(archivoBorrador.file)
+      const archivo = archivoBorrador.tipo === 'imagen'
+        ? await prepararImagenParaEnvio(archivoBorrador.file)
+        : archivoBorrador.file
+      const publicUrl = await subirAStorage(archivo)
       const enviado = await enviarMensaje(null, publicUrl, archivoBorrador.tipo, pieArchivo.trim())
       if (enviado) descartarArchivo()
     } catch (err) {
