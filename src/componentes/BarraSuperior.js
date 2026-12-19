@@ -142,8 +142,14 @@ export default function BarraSuperior() {
     }
 
     cargarNotificaciones()
-    const interval = setInterval(cargarNotificaciones, 30000)
-    return () => clearInterval(interval)
+    // Cuida el Egress de Supabase: no consultar con la pestaña oculta y ponerse al día al volver
+    const interval = setInterval(() => { if (!document.hidden) cargarNotificaciones() }, 60000)
+    const alVolver = () => { if (!document.hidden) cargarNotificaciones() }
+    document.addEventListener('visibilitychange', alVolver)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', alVolver)
+    }
   }, [])
 
   const titulosDeRutas = {

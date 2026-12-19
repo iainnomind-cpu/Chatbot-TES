@@ -24,6 +24,20 @@ function PalomitasEntrega({ msj }) {
   )
 }
 
+// Cuidado del Egress de Supabase (plan Free: 5 GB al mes). El Inbox ya no descarga todo cada 3 s:
+// cada INTERVALO_REVISION pregunta qué mensajes llegaron y solo vuelve a pedir esas conversaciones.
+const INTERVALO_REVISION = 15000
+const INTERVALO_RECARGA_COMPLETA = 10 * 60 * 1000
+const LIMITE_REVISION = 200
+
+// Solo las columnas del prospecto que se muestran aquí, y de los mensajes solo los no leídos del prospecto
+// (antes venía el id de cada mensaje de cada chat solo para contar los no leídos).
+const consultaConversaciones = () => supabase
+  .from('conversaciones')
+  .select('*, prospectos(id, nombre, nombre_alumno, telefono, estado, lead_score, notas_internas, nivel, horario, edad, curso_interes), mensajes(id, leido, remitente), anuncios(id, nombre, curso_relacionado)')
+  .eq('mensajes.leido', false)
+  .eq('mensajes.remitente', 'usuario')
+
 const ETIQUETAS_ARCHIVO = ['[Imagen]', '[Video]', '[Audio]', '[Archivo]', '[Archivo adjunto]', '🖼️ Imagen', '🎥 Video', '📄 Documento', '🎤 Audio']
 
 // Emojis frecuentes para el picker rápido
@@ -112,6 +126,9 @@ export default function PaginaInbox() {
   const chatActivoRef = useRef(null)
   const cargarMensajesRef = useRef(null)
   const cargarConversacionesRef = useRef(null)
+  const revisarCambiosRef = useRef(null)
+  const conversacionesRef = useRef([])
+  const revisionRef = useRef({ cursor: null, vistos: new Set(), noLeidos: null, enCurso: false, otraVez: false })
   const textareaRef = useRef(null)
   const scrollRef = useRef(null)
   const inicializadoRef = useRef(false)
@@ -197,7 +214,7 @@ export default function PaginaInbox() {
   }
 
   const cargarConversaciones = useCallback(async () => {
-    const { data, error } = await supabase.from('conversaciones').select('*, prospectos(*), mensajes(id, leido, remitente), anuncios(id, nombre, curso_relacionado)').order('actualizado_en', { ascending: false })
+    const { data, error } = await consultaConversaciones().order('actualizado_en', { ascending: false })
     if (!error && data) {
       setConversaciones(data)
       const queryId = new URLSearchParams(window.location.search).get('id')
@@ -228,19 +245,139 @@ export default function PaginaInbox() {
     setCargando(false)
   }, [cargarMensajes, cargarProspectosRelacionados])
 
+  // Vuelve a pedir solo las conversaciones que cambiaron y las acomoda en la lista
+  const refrescarConversaciones = useCallback(async (ids) => {
+    if (!ids.length) return
+    const { data, error } = await consultaConversaciones().in('id', ids)
+    if (error || !data) return
+    const porId = new Map(data.map(c => [c.id, c]))
+    setConversaciones(prev => [...data, ...prev.filter(c => !porId.has(c.id))]
+      .sort((a, b) => new Date(b.actualizado_en || 0) - new Date(a.actualizado_en || 0)))
+    const activo = chatActivoRef.current
+    if (activo && porId.has(activo.id)) setChatActivo(porId.get(activo.id))
+  }, [])
+
+  // Del chat abierto: trae completos solo los mensajes nuevos y actualiza las palomitas de las últimas 24 h
+  const refrescarChatActivo = useCallback(async (idChat, idsNuevos) => {
+    const hace24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const [nuevos, estados] = await Promise.all([
+      idsNuevos.length ? supabase.from('mensajes').select('*').in('id', idsNuevos) : Promise.resolve({ data: [] }),
+      supabase.from('mensajes').select('id, estado_entrega, error_entrega, leido').eq('conversacion_id', idChat).gte('creado_en', hace24h),
+    ])
+    if (chatActivoRef.current?.id !== idChat) return
+    const listaNuevos = nuevos.data || []
+    const estadoPorId = new Map((estados.data || []).map(e => [e.id, e]))
+    setMensajes(prev => {
+      const conEstados = prev.map(m => {
+        const e = estadoPorId.get(m.id)
+        if (!e || (e.estado_entrega === m.estado_entrega && e.error_entrega === m.error_entrega && e.leido === m.leido)) return m
+        return { ...m, ...e }
+      })
+      const faltantes = listaNuevos.filter(n => !conEstados.some(m => m.id === n.id))
+      if (!faltantes.length) return conEstados.some((m, i) => m !== prev[i]) ? conEstados : prev
+      return [...conEstados, ...faltantes].sort((a, b) => new Date(a.creado_en) - new Date(b.creado_en))
+    })
+    if (listaNuevos.length) {
+      const ultimo = listaNuevos.reduce((a, b) => (new Date(a.creado_en) > new Date(b.creado_en) ? a : b))
+      if (ultimo.remitente === 'usuario') {
+        setEscribiendo(true)
+        setTimeout(() => setEscribiendo(false), 4000)
+      } else if (ultimo.remitente === 'bot') {
+        setEscribiendo(false)
+      }
+    }
+  }, [])
+
+  // Revisión barata: pregunta qué mensajes llegaron desde la última vez (solo id y conversación)
+  // y únicamente si hubo algo vuelve a pedir esas conversaciones. Antes se bajaba todo cada 3 s.
+  const revisarCambios = useCallback(async () => {
+    const rev = revisionRef.current
+    if (rev.enCurso) { rev.otraVez = true; return }
+    rev.enCurso = true
+    try {
+      if (!rev.cursor) {
+        const { data } = await supabase.from('mensajes').select('id, creado_en').order('creado_en', { ascending: false }).limit(20)
+        if (!data) return
+        data.forEach(m => rev.vistos.add(m.id))
+        rev.cursor = data[0]?.creado_en || new Date().toISOString()
+        const { count } = await supabase.from('mensajes').select('id', { count: 'exact', head: true }).eq('leido', false).eq('remitente', 'usuario')
+        rev.noLeidos = count ?? null
+        return
+      }
+
+      // Margen de 30 s por si un mensaje se guarda con una hora un poco anterior a la del último visto
+      const desde = new Date(new Date(rev.cursor).getTime() - 30000).toISOString()
+      const [{ data: recientes, error }, { count: noLeidos }] = await Promise.all([
+        supabase.from('mensajes').select('id, conversacion_id, creado_en').gte('creado_en', desde).order('creado_en', { ascending: true }).limit(LIMITE_REVISION),
+        supabase.from('mensajes').select('id', { count: 'exact', head: true }).eq('leido', false).eq('remitente', 'usuario'),
+      ])
+      if (error || !recientes) return
+
+      if (recientes.length >= LIMITE_REVISION) {
+        // Hubo demasiados cambios (p. ej. la pestaña estuvo cerrada mucho tiempo): mejor recargar todo
+        rev.cursor = null
+        rev.vistos.clear()
+        await cargarConversacionesRef.current?.()
+        if (chatActivoRef.current) await cargarMensajesRef.current?.(chatActivoRef.current.id)
+        return
+      }
+
+      const sinVer = recientes.filter(m => !rev.vistos.has(m.id))
+      if (rev.vistos.size > 5000) rev.vistos.clear()
+      recientes.forEach(m => rev.vistos.add(m.id))
+      const ultimo = recientes[recientes.length - 1]
+      if (ultimo && new Date(ultimo.creado_en) > new Date(rev.cursor)) rev.cursor = ultimo.creado_en
+
+      const ids = new Set(sinVer.map(m => m.conversacion_id))
+      // Si bajaron los no leídos sin mensajes nuevos, otro asesor leyó chats: refrescar los que aquí siguen con globito
+      if (noLeidos != null && rev.noLeidos != null && noLeidos < rev.noLeidos) {
+        conversacionesRef.current
+          .filter(c => c.mensajes?.some(m => !m.leido && m.remitente === 'usuario'))
+          .forEach(c => ids.add(c.id))
+      }
+      if (noLeidos != null) rev.noLeidos = noLeidos
+
+      const activo = chatActivoRef.current
+      await Promise.all([
+        refrescarConversaciones([...ids]),
+        activo ? refrescarChatActivo(activo.id, sinVer.filter(m => m.conversacion_id === activo.id).map(m => m.id)) : null,
+      ])
+    } catch (err) {
+      console.error('Error revisando cambios del inbox:', err)
+    } finally {
+      rev.enCurso = false
+      if (rev.otraVez) {
+        rev.otraVez = false
+        revisarCambiosRef.current?.()
+      }
+    }
+  }, [refrescarConversaciones, refrescarChatActivo])
+
   useEffect(() => {
     cargarMensajesRef.current = cargarMensajes
     cargarConversacionesRef.current = cargarConversaciones
+    revisarCambiosRef.current = revisarCambios
+    conversacionesRef.current = conversaciones
   })
 
   useEffect(() => {
     cargarConversacionesRef.current?.()
+    revisarCambiosRef.current?.()
+
+    // Varios avisos seguidos (mensaje del prospecto, respuesta del bot, cambio de la conversación) se juntan en una sola revisión
+    let revisionProgramada = null
+    const programarRevision = () => {
+      if (revisionProgramada) return
+      revisionProgramada = setTimeout(() => {
+        revisionProgramada = null
+        if (!document.hidden) revisarCambiosRef.current?.()
+      }, 1000)
+    }
+
     const channel = supabase.channel('inbox_master_v4')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversaciones' }, () => {
-        cargarConversacionesRef.current?.()
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversaciones' }, programarRevision)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensajes' }, (payload) => {
-        cargarConversacionesRef.current?.()
+        programarRevision()
         if (chatActivoRef.current && payload.new.conversacion_id === chatActivoRef.current.id) {
           // Agregar mensaje directamente al estado (sin fetch extra)
           setMensajes(prev => {
@@ -248,8 +385,7 @@ export default function PaginaInbox() {
             return [...prev, payload.new]
           })
           if (payload.new.remitente === 'usuario') {
-            supabase.from('mensajes').update({ leido: true }).eq('id', payload.new.id)
-              .then(() => cargarConversacionesRef.current?.()).catch(console.error)
+            supabase.from('mensajes').update({ leido: true }).eq('id', payload.new.id).then(null, console.error)
             setEscribiendo(true)
             setTimeout(() => setEscribiendo(false), 4000)
           }
@@ -261,22 +397,31 @@ export default function PaginaInbox() {
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'mensajes' }, (payload) => {
         // Escuchar updates (por si algun mensaje se actualiza via upsert)
         if (chatActivoRef.current && payload.new.conversacion_id === chatActivoRef.current.id) {
-          setMensajes(prev => prev.map(m => m.id === payload.new.id ? payload.new : m))
-          // Si no estaba en la lista, cargarlo fresco
-          if (!payload.old || !payload.old.id) {
-            cargarMensajesRef.current?.(chatActivoRef.current.id)
-          }
+          setMensajes(prev => prev.map(m => m.id === payload.new.id ? { ...m, ...payload.new } : m))
         }
-        cargarConversacionesRef.current?.()
+        programarRevision()
       })
       .subscribe()
 
-    const interval = setInterval(() => {
-      cargarConversacionesRef.current?.()
-      if (chatActivoRef.current) cargarMensajesRef.current?.(chatActivoRef.current.id)
-    }, 3000)
+    // Con la pestaña oculta no se consulta nada; al volver se pone al día de una vez
+    const revision = setInterval(() => {
+      if (!document.hidden) revisarCambiosRef.current?.()
+    }, INTERVALO_REVISION)
+    const recargaCompleta = setInterval(() => {
+      if (!document.hidden) cargarConversacionesRef.current?.()
+    }, INTERVALO_RECARGA_COMPLETA)
+    const alCambiarVisibilidad = () => {
+      if (!document.hidden) revisarCambiosRef.current?.()
+    }
+    document.addEventListener('visibilitychange', alCambiarVisibilidad)
 
-    return () => { supabase.removeChannel(channel); clearInterval(interval) }
+    return () => {
+      supabase.removeChannel(channel)
+      clearTimeout(revisionProgramada)
+      clearInterval(revision)
+      clearInterval(recargaCompleta)
+      document.removeEventListener('visibilitychange', alCambiarVisibilidad)
+    }
   }, [])
 
   // Auto scroll on new messages
@@ -518,11 +663,8 @@ export default function PaginaInbox() {
         body: JSON.stringify(payload)
       })
       if (res.ok) {
-        // Recargar para forzar vista de los mensajes que ya guardó el servidor
-        setTimeout(() => {
-          cargarMensajes(chatActivo.id)
-          cargarConversaciones()
-        }, 500)
+        // Traer solo lo que el servidor acaba de guardar (el mensaje enviado y su conversación)
+        setTimeout(() => revisarCambiosRef.current?.(), 500)
         return true
       }
       const err = await res.json()
@@ -553,6 +695,7 @@ export default function PaginaInbox() {
 
     await supabase.from('conversaciones').update(updates).eq('id', chatActivo.id)
     setChatActivo(prev => ({ ...prev, ...updates }))
+    setConversaciones(prev => prev.map(c => c.id === chatActivo.id ? { ...c, ...updates } : c))
     setToggling(false)
   }
 
@@ -566,6 +709,7 @@ export default function PaginaInbox() {
     };
     await supabase.from('conversaciones').update(updates).eq('id', chatActivo.id);
     setChatActivo(prev => ({ ...prev, ...updates }))
+    setConversaciones(prev => prev.map(c => c.id === chatActivo.id ? { ...c, ...updates } : c))
     setToggling(false);
   }
 
