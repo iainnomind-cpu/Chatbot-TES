@@ -309,15 +309,22 @@ export async function POST(solicitud) {
 
     console.log(`🔍 [4/10] Procesando conversación para ${remitenteId}...`);
     
-    let { data: todasConvs } = await supabase
-      .from("conversaciones")
-      .select("id")
-      .in("id_plataforma", variantesId)
-      .eq("plataforma", plataforma);
+    // Siempre en el mismo orden: si llegaron a existir dos conversaciones del mismo contacto,
+    // todos los mensajes van a la misma en vez de repartirse entre ambas
+    const buscarConversacion = async () => {
+      const { data } = await supabase
+        .from("conversaciones")
+        .select("id")
+        .in("id_plataforma", variantesId)
+        .eq("plataforma", plataforma)
+        .order("id", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      return data;
+    };
 
-    let convExist = null;
-    if (todasConvs && todasConvs.length > 0) {
-      convExist = todasConvs[0];
+    let convExist = await buscarConversacion();
+    if (convExist) {
       console.log(`✅ [4/10] Conversación encontrada: ${convExist.id}`);
     } else {
       console.log(`🆕 [4/10] Creando nueva conversación...`);
@@ -326,30 +333,24 @@ export async function POST(solicitud) {
         id_plataforma: remitenteId,
         nombre_contacto: nombrePerfil !== "Prospecto" ? nombrePerfil : "Prospecto"
       }).select("id").maybeSingle();
-      
-      if (errNuevaC) console.error("❌ Error creando conv:", errNuevaC.message);
+
+      // Con el índice único (migration_conversacion_unica.sql) la segunda inserción falla con 23505
+      if (errNuevaC && errNuevaC.code !== "23505") console.error("❌ Error creando conv:", errNuevaC.message);
 
       if (nuevaC) {
+        // Sin el índice único, dos webhooks simultáneos pueden crear una cada uno:
+        // se queda la primera en orden y se borra la propia si sobra
         await sleep(500);
-        const { data: checkC } = await supabase
-          .from("conversaciones")
-          .select("id")
-          .in("id_plataforma", variantesId)
-          .eq("plataforma", plataforma);
-        
-        if (checkC && checkC.length > 0 && checkC[0].id !== nuevaC.id) {
-          return NextResponse.json({ estado: "duplicado_conv" }, { status: 200 });
+        const elegida = await buscarConversacion();
+        if (elegida && elegida.id !== nuevaC.id) {
+          console.log(`♻️ [4/10] Otra petición ya creó la conversación (${elegida.id}); se descarta ${nuevaC.id}`);
+          await supabase.from("conversaciones").delete().eq("id", nuevaC.id);
+          convExist = elegida;
+        } else {
+          convExist = nuevaC;
         }
-        convExist = nuevaC;
       } else {
-        const { data: retryC } = await supabase
-          .from("conversaciones")
-          .select("id")
-          .in("id_plataforma", variantesId)
-          .eq("plataforma", plataforma)
-          .limit(1)
-          .maybeSingle();
-        convExist = retryC;
+        convExist = await buscarConversacion();
       }
     }
 
