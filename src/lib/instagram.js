@@ -90,6 +90,26 @@ export async function renovarTokenInstagram() {
   }
 }
 
+// Meta codifica los ids en base64 cambiando Z + / = por ZA ZB ZC ZD
+const decodificarIdMeta = (id) =>
+  Buffer.from(id.replace(/Z([A-D])/g, (_, c) => ({ A: 'Z', B: '+', C: '/', D: '=' })[c]), 'base64').toString('utf8')
+const codificarIdMeta = (texto) =>
+  Buffer.from(texto, 'utf8').toString('base64').replace(/[Z+/=]/g, (c) => ({ Z: 'ZA', '+': 'ZB', '/': 'ZC', '=': 'ZD' })[c])
+
+// Con dos suscripciones (inicio de sesión con Facebook y unificado) Meta manda el mismo mensaje
+// dos veces, con el id en dos formatos: "ig_dm_item:..." y "new_ig_dm_item:...". Se pasan todos
+// al segundo para que la base los reconozca como el mismo mensaje y no se guarde dos veces.
+export function normalizarMidInstagram(mid) {
+  if (!mid || typeof mid !== 'string') return mid
+  try {
+    const texto = decodificarIdMeta(mid)
+    if (texto.startsWith('ig_dm_item:')) return codificarIdMeta('new_' + texto)
+  } catch {
+    // No es un id codificado: se deja igual
+  }
+  return mid
+}
+
 // Envía un mensaje por Instagram. `mensaje` es el objeto message de Meta ({ text } o { attachment }).
 // `extra` agrega campos al cuerpo (messaging_type, tag). Devuelve la respuesta de Meta: { recipient_id, message_id }.
 export async function enviarInstagram(to, mensaje, extra = {}) {
@@ -98,20 +118,23 @@ export async function enviarInstagram(to, mensaje, extra = {}) {
   const token = await obtenerTokenInstagram()
   if (token && esTokenDeInstagram(token)) {
     const res = await axios.post(`${API_INSTAGRAM}/me/messages`, cuerpo, { headers: { Authorization: `Bearer ${token}` } })
-    return res.data
+    return conMidNormalizado(res.data)
   }
   if (token) {
     const cuenta = process.env.META_INSTAGRAM_ACCOUNT_ID?.trim()
     if (!cuenta) throw new Error('Falta configurar META_INSTAGRAM_ACCOUNT_ID (id de la cuenta de Instagram) en el servidor')
     const res = await axios.post(`${API_FACEBOOK}/${cuenta}/messages`, cuerpo, { headers: { Authorization: `Bearer ${token}` } })
-    return res.data
+    return conMidNormalizado(res.data)
   }
 
   const tokenPagina = process.env.META_PAGE_TOKEN
   if (!tokenPagina) throw new Error('Falta configurar META_INSTAGRAM_TOKEN en el servidor')
   const res = await axios.post(`${API_PAGINA}/me/messages`, cuerpo, { params: { access_token: tokenPagina } })
-  return res.data
+  return conMidNormalizado(res.data)
 }
+
+const conMidNormalizado = (datos) =>
+  datos?.message_id ? { ...datos, message_id: normalizarMidInstagram(datos.message_id) } : datos
 
 // Nombre y usuario de quien escribe (IGSID). Devuelve { name, username } o lanza el error de Meta.
 export async function obtenerPerfilInstagram(igsid, campos = 'name,username') {

@@ -14,7 +14,7 @@ import { cifrasNoAutorizadas, MENSAJE_SIN_DATO } from "@/lib/guardias";
 import { etapaSugerida, etapaAAvanzar } from "@/lib/etapas";
 import { construirTablaCursos } from "@/lib/tablaCursos";
 import { detectarBeca, becaDeEscuela, construirContextoBeca, imagenParaRespuesta, preguntaPorBecaOPromo, construirContextoBecaAmbigua } from "@/lib/becas";
-import { enviarInstagram, obtenerPerfilInstagram } from "@/lib/instagram";
+import { enviarInstagram, obtenerPerfilInstagram, normalizarMidInstagram } from "@/lib/instagram";
 import axios from "axios";
 
 export const maxDuration = 60;
@@ -204,7 +204,8 @@ export async function POST(solicitud) {
             remitenteId = String(evento.sender?.id);
             receptorOriginal = evento.recipient?.id ? String(evento.recipient.id) : "me";
           }
-          mensajeId = evento.message.mid;
+          // Instagram puede mandar el mismo mensaje dos veces con el id en otro formato
+          mensajeId = plataforma === "instagram" ? normalizarMidInstagram(evento.message.mid) : evento.message.mid;
           texto = evento.message.text || "";
 
           if (evento.message.quick_reply) {
@@ -265,7 +266,7 @@ export async function POST(solicitud) {
 
     // Meta también manda echo de lo que envían el bot y el CRM. Solo lo escrito directo en
     // Instagram/Messenger cuenta como asesor; si no, el bot se apagaría con su propia respuesta.
-    if (esEchoDeHumano && await esEchoPropio(mensajeId, appIdEcho)) {
+    if (esEchoDeHumano && await esEchoPropio(mensajeId, appIdEcho, { plataforma, remitenteId, texto })) {
       console.log("⏭️ [ECHO] Es un mensaje que mandó la app; se ignora:", mensajeId);
       return NextResponse.json({ estado: "echo_propio_ignorado" }, { status: 200 });
     }
@@ -1547,12 +1548,28 @@ NOTA: El anuncio no está configurado aún en el ERP, pero el usuario viene con 
 // ¿El echo corresponde a un mensaje que mandó esta app (bot o CRM)?
 // Messenger informa la app que lo envió; en Instagram se busca su id entre los mensajes ya guardados,
 // dando unos segundos porque el echo puede llegar antes de que el bot termine de guardarlo.
-async function esEchoPropio(mid, appId) {
+// Si Meta devolvió el id en otro formato, se reconoce por el mismo texto enviado hace menos de 2 minutos.
+async function esEchoPropio(mid, appId, { plataforma, remitenteId, texto } = {}) {
   if (appId && process.env.META_APP_ID && appId === String(process.env.META_APP_ID)) return true;
   if (!mid) return false;
+
+  let conversacionId = null;
+  if (texto && remitenteId) {
+    const { data: conv } = await supabase.from("conversaciones").select("id")
+      .eq("id_plataforma", remitenteId).eq("plataforma", plataforma).limit(1).maybeSingle();
+    conversacionId = conv?.id || null;
+  }
+
   for (let intento = 0; intento < 4; intento++) {
     const { data } = await supabase.from("mensajes").select("id").eq("id_mensaje_meta", mid).limit(1).maybeSingle();
     if (data) return true;
+    if (conversacionId) {
+      const haceDosMinutos = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+      const { data: mismoTexto } = await supabase.from("mensajes").select("id")
+        .eq("conversacion_id", conversacionId).in("remitente", ["bot", "agente"])
+        .eq("contenido", texto).gte("creado_en", haceDosMinutos).limit(1).maybeSingle();
+      if (mismoTexto) return true;
+    }
     await sleep(1500);
   }
   return false;
